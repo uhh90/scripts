@@ -1,22 +1,36 @@
+// ==UserScript==
+// @name         LCEDIT Top 10 Fastest Growing (No Battle, 5s Random, 2x)
+// @namespace    http://tampermonkey.net/
+// @version      1.3
+// @description  Top 10 Fastest Growing Channels on lcedit/top50, 5s random updates, 2x scale, compact header, larger left-aligned odometer
+// @match        https://lcedit.com/top50*
+// @grant        none
+// ==/UserScript==
+
 (function () {
+    'use strict';
+
     // ==================================================================
-    // CONFIG
+    // CONFIG (2x scale)
     // ==================================================================
     const CONFIG = {
-        UPDATE_INTERVAL_FAST_MS: 5900,
-        UPDATE_INTERVAL_SLOW_MS: 29500,
+        UPDATE_INTERVAL_FAST_MS: 5000,   // Cập nhật số ngẫu nhiên mỗi 5s
+        UPDATE_INTERVAL_SLOW_MS: 29500,  // Quét lại Top 10 mỗi ~30s
         TOP_GAINERS_LIMIT: 10,
         DISPLAY_GROUP_A_MS: 16000,
         DISPLAY_GROUP_B_MS: 15000,
-        TRANSITION_MS: 2000,
-        ODOMETER_FONT_SIZE_PX: 14,
-        ODOMETER_DIGIT_HEIGHT_PX: 20,
+        TRANSITION_MS: 1200,
+        ODOMETER_FONT_SIZE_PX: 36,       // 18 * 2
+        ODOMETER_DIGIT_HEIGHT_PX: 44,    // 22 * 2
         FLASH_UP_COLOR: '#309867',
         FLASH_DOWN_COLOR: '#9b2f3f',
         FLASH_BG_COLOR: '#8F00FF',
         FLASH_BG_DURATION: 500,
         FLASH_TEXT_DURATION: 1000,
-        BATTLE_THRESHOLD_MINUTES: 60,
+        RANDOM_GAIN_MIN: 5,              // Cộng tối thiểu mỗi 5s
+        RANDOM_GAIN_MAX: 120,            // Cộng tối đa mỗi 5s
+        SPIKE_CHANCE: 0.12,              // 12% tỉ lệ spike mạnh
+        SPIKE_MAX: 1500,
     };
 
     // ==================================================================
@@ -24,6 +38,7 @@
     // ==================================================================
     const state = {
         previousGainCounts: new Map(),
+        randomDeltas: new Map(),         // Lưu phần cộng ngẫu nhiên theo từng kênh
         top10Container: null,
         top10List: null,
         currentGroup: 'A',
@@ -33,10 +48,6 @@
         transitionTimeout: null,
         currentTop10: [],
         allChannels: [],
-        battleMode: false,
-        battlePair: null,
-        timerInterval: null,
-        currentCountdownSeconds: 0,
     };
 
     // ==================================================================
@@ -52,20 +63,27 @@
         return (n ?? 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
     };
 
+    const getRandomStep = () => {
+        const base = CONFIG.RANDOM_GAIN_MIN + Math.floor(Math.random() * (CONFIG.RANDOM_GAIN_MAX - CONFIG.RANDOM_GAIN_MIN + 1));
+        const spike = Math.random() < CONFIG.SPIKE_CHANCE ? Math.floor(Math.random() * CONFIG.SPIKE_MAX) : 0;
+        return base + spike;
+    };
+
     const getFireIcon = (gain) => {
         gain = safeParseInt(gain, 0);
 
         if (gain >= 100000) return 'https://media1.giphy.com/media/J49iia6yOc1OMbx0PS/giphy.gif';
-        if (gain >= 70000)  return 'https://media1.giphy.com/media/FZ1vZtT6v4QPOUxVyf/giphy.gif';
-        if (gain >= 50000)  return 'https://media0.giphy.com/media/1xfojD0iKc7aEcLKFe/giphy.gif';
-        if (gain >= 35000)  return 'https://media0.giphy.com/media/kFBgDf0tA4HwuC3mDM/giphy.gif';
-        if (gain >= 20000)  return 'https://media4.giphy.com/media/TZ4T3v6RadxDcwZvaQ/giphy.gif';
-        if (gain >= 10000)  return 'https://media4.giphy.com/media/gKTCMo79cZMvcxR4YZ/giphy.gif';
-        if (gain >= 5000)   return 'https://media2.giphy.com/media/32NsR7devV4eplJRo6/giphy.gif';
-        if (gain >= 3500)   return 'https://media2.giphy.com/media/TggCqYM9oW2aMP0qd1/giphy.gif';
-        if (gain >= 2000)   return 'https://media1.giphy.com/media/4xNl0av01ubtRT4UZa/giphy.gif';
-        if (gain >= 1500)   return 'https://i.ibb.co/v6RPxWQt/Full-Bar.png';
-        if (gain >= 1000)   return 'https://i.ibb.co/gZDySDjc/Half-Bar.png';
+        if (gain >= 50000)  return 'https://media1.giphy.com/media/FZ1vZtT6v4QPOUxVyf/giphy.gif';
+        if (gain >= 20000)  return 'https://media.tenor.com/-VZqIkd0UOYAAAAM/fires.gif';
+        if (gain >= 10000)  return 'https://media0.giphy.com/media/1xfojD0iKc7aEcLKFe/giphy.gif';
+        if (gain >= 7500)   return 'https://media0.giphy.com/media/kFBgDf0tA4HwuC3mDM/giphy.gif';
+        if (gain >= 5000)   return 'https://media4.giphy.com/media/TZ4T3v6RadxDcwZvaQ/giphy.gif';
+        if (gain >= 3000)   return 'https://media4.giphy.com/media/gKTCMo79cZMvcxR4YZ/giphy.gif';
+        if (gain >= 2000)   return 'https://media2.giphy.com/media/32NsR7devV4eplJRo6/giphy.gif';
+        if (gain >= 1500)   return 'https://media2.giphy.com/media/TggCqYM9oW2aMP0qd1/giphy.gif';
+        if (gain >= 1000)   return 'https://media1.giphy.com/media/4xNl0av01ubtRT4UZa/giphy.gif';
+        if (gain >= 700)    return 'https://i.ibb.co/v6RPxWQt/Full-Bar.png';
+        if (gain >= 500)    return 'https://i.ibb.co/gZDySDjc/Half-Bar.png';
         if (gain >= 100)    return null;
         if (gain >= 0)      return 'https://i.ibb.co/vSzYhQ8/IMG-9552.jpg';
 
@@ -76,40 +94,45 @@
     // STYLES
     // ==================================================================
     function initStyles() {
-        if (document.getElementById('top10-styles')) return;
+        const oldStyle = document.getElementById('top10-styles');
+        if (oldStyle) oldStyle.remove();
 
         const style = document.createElement('style');
         style.id = 'top10-styles';
         style.textContent = `
             #top10-container {
                 position: fixed;
-                top: 50vw;
+                bottom: 16px;
                 left: 50%;
                 transform: translateX(-50%);
-                padding: 18px;
-                border-radius: 12px;
+                padding: 8px 20px;
+                border-radius: 16px;
                 z-index: 1000;
                 display: flex;
                 flex-direction: column;
                 align-items: center;
-                gap: 12px;
-                max-width: 98vw;
+                gap: 4px;
+                max-width: 99vw;
                 width: auto;
                 box-sizing: border-box;
                 overflow: hidden;
             }
             #top10-title {
-                font-weight: bold;
+                font-weight: 800;
                 color: #fff;
-                font-size: 18px;
-                margin-bottom: 8px;
+                font-size: 32px;
+                margin: 0;
+                padding: 0;
+                line-height: 1.1;
+                letter-spacing: 1px;
             }
             #top10-list {
                 display: flex;
-                gap: 0;                    /* ← no gap between cards */
+                gap: 0;
                 justify-content: center;
                 flex-wrap: nowrap;
-                padding: 10px 0;
+                padding: 0;
+                margin: 0;
                 opacity: 1;
                 filter: blur(0);
                 transition: opacity ${CONFIG.TRANSITION_MS}ms, filter ${CONFIG.TRANSITION_MS}ms;
@@ -119,183 +142,54 @@
             }
             .top10-card {
                 background: #2d0a5c;
-                padding: 0px;
-                border-radius: 0;          /* ← no border radius on card */
+                padding: 0;
+                border-radius: 0;
                 display: flex;
                 align-items: center;
-                gap: 5;                    /* ← no gap between fire and avatar */
+                gap: 0;
                 overflow: hidden;
                 flex: 1 1 0;
-                min-width: 0;
-                box-shadow: 0 2px 10px rgba(0,0,0,.4);
-                max-width: 220px;
+                min-width: 390px;
+                max-width: 490px;
+                height: 92px;
+                box-shadow: 0 4px 20px rgba(0,0,0,.45);
             }
-            @media (min-width: 1200px) {
-                #top10-list { gap: 0; }
-                .top10-card { max-width: 240px; }
-            }
-            @media (max-width: 1199px) { .top10-card { min-width: 165px; } }
-            @media (max-width: 900px)  { .top10-card { min-width: 150px; } }
-            @media (max-width: 700px)  { .top10-card { min-width: 130px; padding: 10px; gap: 0; } }
+            @media (max-width: 1599px) { .top10-card { min-width: 340px; } }
+            @media (max-width: 1199px) { .top10-card { min-width: 310px; } }
+            @media (max-width: 900px)  { .top10-card { min-width: 270px; } }
 
-            .battle-card {
-                background: #3a0c6e;
-                padding: 18px 24px;
-                border-radius: 16px;
-                display: flex;
-                align-items: center;
-                gap: 20px;
-                overflow: hidden;
-                box-shadow: 0 4px 25px rgba(143,0,255,.5);
-                border: 3px solid #8F00FF;
-                justify-content: space-between;
-                flex-wrap: nowrap;
-                width: 100%;
-                max-width: 95vw;
-            }
-            .battle-side {
-                flex: 1;
-                display: flex;
-                align-items: center;
-                gap: 14px;
-                min-width: 0;
-            }
-            .battle-side.right { flex-direction: row-reverse; }
-            .battle-fire-wrapper,
-            .battle-avatar-wrapper {
-                position: relative;
-                width: 50px;
-                height: 50px;
-                flex-shrink: 0;
-                overflow: hidden;
-                border-radius: 10;          /* sharp corners also in battle mode */
-            }
-            .battle-avatar,
-            .battle-fire {
-                width: 100%;
-                height: 100%;
-                object-fit: cover;
-                object-position: center;
-                border-radius: 50px;          /* ← no rounded corners on images */
-            }
-            .battle-avatar {
-                border: 2px solid white;
-                box-shadow: 0 0 8px rgba(255,255,255,.4);
-            }
-            .battle-rank-text {
-                position: absolute;
-                top: 50%;
-                left: 50%;
-                transform: translate(-50%,-50%);
-                color: #fff;
-                font-weight: bold;
-                font-size: 14px;
-                z-index: 1;
-                text-shadow: 0 0 7px #000;
-                pointer-events: none;
-            }
-            .battle-info {
+            .top10-info {
                 flex: 1;
                 min-width: 0;
+                padding: 0 12px 0 16px;
                 display: flex;
                 flex-direction: column;
-                gap: 5px;
-                overflow: hidden;
+                align-items: flex-start;
+                justify-content: center;
                 text-align: left;
             }
-            .battle-side.right .battle-info { text-align: right; }
-            .battle-name {
-                font-weight: bold;
+            .top10-name {
+                font-weight: 700;
                 white-space: nowrap;
                 overflow: hidden;
                 text-overflow: ellipsis;
+                width: 100%;
                 color: #e0e0e0;
-                font-size: 13px;
+                font-size: 20px;
+                line-height: 1.15;
+                margin: 0 0 2px 0;
             }
             .top5-count-display {
                 font-size: ${CONFIG.ODOMETER_FONT_SIZE_PX}px;
                 height: ${CONFIG.ODOMETER_DIGIT_HEIGHT_PX}px;
                 line-height: ${CONFIG.ODOMETER_DIGIT_HEIGHT_PX}px;
                 overflow: hidden;
-                letter-spacing: -0.05em;
+                letter-spacing: -0.04em;
                 color: white;
                 font-family: monospace;
-                font-weight: bold;
+                font-weight: 800;
                 transition: color .3s;
-                min-width: 90px;
-            }
-            .battle-card .top5-count-display {
-                font-size: 18px !important;
-                height: 28px !important;
-                line-height: 28px !important;
-                min-width: 110px !important;
-            }
-            .battle-difference .top5-count-display {
-                font-size: 20px !important;
-                height: 36px !important;
-                line-height: 36px !important;
-                min-width: 120px !important;
-            }
-            .sub-gap-label {
-                position: absolute;
-                top: -26px;
-                left: 50%;
-                transform: translateX(-50%);
-                background: #fff;
-                color: #8F00FF;
-                font-weight: bold;
-                font-size: 12px;
-                padding: 1px 12px;
-                border-radius: 20px;
-                white-space: nowrap;
-                box-shadow: 0 2px 8px rgba(0,0,0,.4);
-                z-index: 2;
-            }
-            .battle-difference {
-                margin-top: 40px;
-                position: relative;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                min-width: 100px;
-                flex-shrink: 0;
-            }
-            .battle-timer {
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                font-family: monospace;
-                color: #ffaa00;
-                font-weight: bold;
-                flex-shrink: 0;
-                min-width: 200px;
-            }
-            .timer-labels {
-                display: flex;
-                gap: 8px;
-                font-size: 10px;
-                letter-spacing: 1px;
-                margin-bottom: 6px;
-            }
-            .timer-labels span {
-                width: 44px;
-                text-align: center;
-                background: rgba(255,170,0,.2);
-                padding: 4px 0;
-                border-radius: 6px;
-            }
-            .timer-values {
-                display: flex;
-                gap: 8px;
-                font-size: 22px;
-            }
-            .timer-values span {
-                width: 44px;
-                text-align: center;
-                background: #000;
-                padding: 8px 0;
-                border: 2px solid #ffaa00;
-                border-radius: 10px;
+                text-align: left;
             }
             #top10-container .odometer-digit {
                 display: inline-block;
@@ -322,7 +216,7 @@
             .flash-bg { animation: flashBg ${CONFIG.FLASH_BG_DURATION}ms ease-out; }
             @keyframes flashBg {
                 0% { background-color: ${CONFIG.FLASH_BG_COLOR}; }
-                100% { background: transparent; }
+                100% { background: #2d0a5c; }
             }
             .fade-out {
                 opacity: 0;
@@ -352,7 +246,9 @@
         const str = formatNumberWithCommas(newCount);
         const digits = str.split('').filter(c => c !== ',');
 
-        if (el.children.length === 0) {
+        if (el.children.length === 0 || el.dataset.fmtLen !== String(str.length)) {
+            el.innerHTML = '';
+            el.dataset.fmtLen = String(str.length);
             str.split('').forEach(ch => {
                 if (ch === ',') {
                     const sep = document.createElement('span');
@@ -375,9 +271,7 @@
         }
 
         const digitEls = el.querySelectorAll('.odometer-digit');
-        const h = el.classList.contains('battle-difference')
-            ? 36
-            : CONFIG.ODOMETER_DIGIT_HEIGHT_PX;
+        const h = CONFIG.ODOMETER_DIGIT_HEIGHT_PX;
 
         let idx = 0;
         digitEls.forEach(d => {
@@ -387,14 +281,14 @@
             container.style.transform = `translateY(${-target * h}px)`;
         });
 
-        if (!el.closest('.battle-difference') && (isUp || isDown)) {
+        if (isUp || isDown) {
             el.classList.remove('flash-up', 'flash-down');
             void el.offsetWidth;
             el.classList.add(isUp ? 'flash-up' : 'flash-down');
             setTimeout(() => el.classList.remove('flash-up', 'flash-down'), CONFIG.FLASH_TEXT_DURATION);
         }
 
-        if ((isUp || isDown) && cardElement && !state.flashingCards.has(cardElement) && !cardElement.classList.contains('battle-card')) {
+        if ((isUp || isDown) && cardElement && !state.flashingCards.has(cardElement)) {
             state.flashingCards.add(cardElement);
             cardElement.classList.add('flash-bg');
             setTimeout(() => {
@@ -402,48 +296,6 @@
                 state.flashingCards.delete(cardElement);
             }, CONFIG.FLASH_BG_DURATION);
         }
-    }
-
-    // ==================================================================
-    // TIMER
-    // ==================================================================
-    function startCountdownTimer() {
-        if (state.timerInterval) clearInterval(state.timerInterval);
-
-        state.timerInterval = setInterval(() => {
-            if (state.currentCountdownSeconds <= 0) {
-                updateTimerDisplay(0);
-                clearInterval(state.timerInterval);
-                state.timerInterval = null;
-                return;
-            }
-            state.currentCountdownSeconds--;
-            updateTimerDisplay(state.currentCountdownSeconds);
-        }, 1000);
-    }
-
-    function updateTimerDisplay(totalSeconds) {
-        totalSeconds = Math.max(0, safeParseInt(totalSeconds));
-
-        const d = Math.floor(totalSeconds / 86400);
-        const h = Math.floor((totalSeconds % 86400) / 3600);
-        const m = Math.floor((totalSeconds % 3600) / 60);
-        const s = totalSeconds % 60;
-
-        const container = document.querySelector('.battle-timer');
-        if (!container) return;
-
-        container.innerHTML = `
-            <div class="timer-labels">
-                <span>DAY</span><span>HOUR</span><span>MIN</span><span>SEC</span>
-            </div>
-            <div class="timer-values">
-                <span>${d.toString().padStart(2,'0')}</span>
-                <span>${h.toString().padStart(2,'0')}</span>
-                <span>${m.toString().padStart(2,'0')}</span>
-                <span>${s.toString().padStart(2,'0')}</span>
-            </div>
-        `;
     }
 
     // ==================================================================
@@ -492,7 +344,7 @@
                 card.className = 'top10-card';
 
                 const rankBox = document.createElement('div');
-                rankBox.style.cssText = 'position:relative;width:40px;height:45px;flex-shrink:0;';
+                rankBox.style.cssText = 'position:relative;width:72px;height:92px;flex-shrink:0;';
 
                 const fire = getFireIcon(g.gain);
                 let rankColor = '#fff';
@@ -508,26 +360,26 @@
 
                     const txt = document.createElement('div');
                     txt.textContent = rank;
-                    txt.style.cssText = `position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:${rankColor};font-weight:bold;font-size:13px;z-index:1;text-shadow:0 0 4px #000;`;
+                    txt.style.cssText = `position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:${rankColor};font-weight:bold;font-size:26px;z-index:1;text-shadow:0 0 8px #000;`;
                     rankBox.appendChild(txt);
                 } else {
                     rankBox.textContent = rank;
-                    rankBox.style.cssText += `font-weight:bold;font-size:16px;color:${rankColor};display:flex;align-items:center;justify-content:center;`;
+                    rankBox.style.cssText += 'font-weight:bold;font-size:32px;color:#fff;display:flex;align-items:center;justify-content:center;';
                 }
                 card.appendChild(rankBox);
 
                 const avatar = document.createElement('img');
                 avatar.src = main?.querySelector('img')?.src || 'https://lcedit.com/default.png';
-                avatar.style.cssText = 'width:45px;height:45px;object-fit:cover;object-position:center;border-radius:0;flex-shrink:0;';
+                avatar.style.cssText = 'width:92px;height:92px;object-fit:cover;object-position:center;border-radius:0;flex-shrink:0;';
                 avatar.onerror = () => (avatar.src = 'https://lcedit.com/default.png');
                 card.appendChild(avatar);
 
                 const info = document.createElement('div');
-                info.style.cssText = 'flex:1;min-width:0;margin-left:60px;';
+                info.className = 'top10-info';
 
                 const name = document.createElement('div');
+                name.className = 'top10-name';
                 name.textContent = (g.name || 'UNKNOWN').toUpperCase();
-                name.style.cssText = 'font-weight:bold;white-space:nowrap;text-overflow:ellipsis;color:#e0e0e0;font-size:9px;margin-left:-50px;';
                 info.appendChild(name);
 
                 const countBox = document.createElement('div');
@@ -538,130 +390,14 @@
                 card.appendChild(info);
                 list.appendChild(card);
 
-                state.top10CurrentCounts.set(g.id, safeParseInt(g.count, 0));
-                formatAndAnimateCount(countBox, g.count, g.id, card);
+                const displayCount = g.count + (state.randomDeltas.get(g.id) || 0);
+                state.top10CurrentCounts.set(g.id, safeParseInt(displayCount, 0));
+                formatAndAnimateCount(countBox, displayCount, g.id, card);
             });
 
             list.classList.remove('fade-out');
             list.classList.add('fade-in');
         }, CONFIG.TRANSITION_MS);
-    }
-
-    function renderBattle(battle) {
-        if (!battle?.higher || !battle?.lower) return;
-        if (!state.top10List) createTop10Container();
-        if (!state.top10List) return;
-
-        const list = state.top10List;
-        const title = state.top10Container?.querySelector('#top10-title');
-        if (title) title.textContent = `BATTLE: ${battle.higher.name} vs ${battle.lower.name}`;
-
-        list.style.transition = 'none';
-        list.classList.remove('fade-out', 'fade-in');
-        list.style.opacity = '1';
-        list.style.filter = 'blur(0)';
-        list.innerHTML = '';
-
-        const card = document.createElement('div');
-        card.className = 'battle-card';
-
-        const main1 = document.getElementById(battle.higher.id);
-        const main2 = document.getElementById(battle.lower.id);
-        const fire1 = getFireIcon(battle.higher.gain);
-        const fire2 = getFireIcon(battle.lower.gain);
-        const rankColor1 = fire1?.includes('Full-Bar') ? '#c26700' : fire1?.includes('Half-Bar') ? '#82531D' : '#fff';
-        const rankColor2 = fire2?.includes('Full-Bar') ? '#c26700' : fire2?.includes('Half-Bar') ? '#82531D' : '#fff';
-
-        card.innerHTML = `
-            <div class="battle-side">
-                <div class="battle-fire-wrapper">
-                    ${fire1 ? `<img class="battle-fire" src="${fire1}" onerror="this.style.display='none'"/>` : ''}
-                    <div class="battle-rank-text" style="color:${rankColor1};"># ${battle.higher.rank}</div>
-                </div>
-                <div class="battle-avatar-wrapper">
-                    <img class="battle-avatar" src="${escapeHTML(main1?.querySelector('img')?.src || 'https://lcedit.com/default.png')}" onerror="this.src='https://lcedit.com/default.png"/>
-                </div>
-                <div class="battle-info">
-                    <div class="battle-name">${battle.higher.name}</div>
-                    <div class="top5-count-display" data-channel-id="${battle.higher.id}"></div>
-                </div>
-            </div>
-
-            <div class="battle-difference">
-                <div class="sub-gap-label">Sub-Gap</div>
-                <div class="top5-count-display" data-channel-id="battle-gap" style="text-align: center"></div>
-            </div>
-
-            <div class="battle-side right">
-                <div class="battle-fire-wrapper">
-                    ${fire2 ? `<img class="battle-fire" src="${fire2}" onerror="this.style.display='none'"/>` : ''}
-                    <div class="battle-rank-text" style="color:${rankColor2};"># ${battle.lower.rank}</div>
-                </div>
-                <div class="battle-avatar-wrapper">
-                    <img class="battle-avatar" src="${escapeHTML(main2?.querySelector('img')?.src || 'https://lcedit.com/default.png')}" onerror="this.src='https://lcedit.com/default.png'"/>
-                </div>
-                <div class="battle-info">
-                    <div class="battle-name">${battle.lower.name}</div>
-                    <div class="top5-count-display" data-channel-id="${battle.lower.id}"></div>
-                </div>
-            </div>
-
-            <div class="battle-timer">
-                <div class="timer-labels"><span>DAY</span><span>HOUR</span><span>MIN</span><span>SEC</span></div>
-                <div class="timer-values"><span>00</span><span>00</span><span>00</span><span>00</span></div>
-            </div>
-        `;
-
-        list.appendChild(card);
-
-        const gap = Math.max(0, safeParseInt(battle.higher.count) - safeParseInt(battle.lower.count));
-        const relativeSpeed = safeParseInt(battle.lower.gain) - safeParseInt(battle.higher.gain);
-        const minutesLeft = (relativeSpeed > 0 && gap > 0) ? Math.floor((gap / relativeSpeed) * 60) : 0;
-
-        state.currentCountdownSeconds = Math.max(0, minutesLeft * 60);
-        updateTimerDisplay(state.currentCountdownSeconds);
-        startCountdownTimer();
-
-        state.top10CurrentCounts.set(battle.higher.id, battle.higher.count);
-        state.top10CurrentCounts.set(battle.lower.id, battle.lower.count);
-        state.top10CurrentCounts.set('battle-gap', gap);
-
-        formatAndAnimateCount(card.querySelector(`[data-channel-id="${battle.higher.id}"]`), battle.higher.count, battle.higher.id, card);
-        formatAndAnimateCount(card.querySelector(`[data-channel-id="${battle.lower.id}"]`), battle.lower.count, battle.lower.id, card);
-        formatAndAnimateCount(card.querySelector('[data-channel-id="battle-gap"]'), gap, 'battle-gap', card);
-    }
-
-    // ==================================================================
-    // BATTLE DETECTION
-    // ==================================================================
-    function detectBattle(channels) {
-        if (!Array.isArray(channels) || channels.length < 2) return null;
-
-        const sorted = [...channels].sort((a, b) => safeParseInt(b.count) - safeParseInt(a.count));
-
-        for (let i = 0; i < sorted.length - 1; i++) {
-            const higher = sorted[i];
-            const lower = sorted[i + 1];
-
-            const gap = safeParseInt(higher.count) - safeParseInt(lower.count);
-            if (gap <= 0) continue;
-
-            const relativeSpeed = safeParseInt(lower.gain) - safeParseInt(higher.gain);
-            if (relativeSpeed <= 0) continue;
-
-            const minutesToOvertake = (gap / relativeSpeed) * 60;
-
-            if (minutesToOvertake <= CONFIG.BATTLE_THRESHOLD_MINUTES && minutesToOvertake > 0) {
-                return {
-                    higher,
-                    lower,
-                    gap,
-                    minutesToOvertake
-                };
-            }
-        }
-
-        return null;
     }
 
     // ==================================================================
@@ -674,107 +410,72 @@
         document.querySelectorAll('.card').forEach(card => {
             if (!card?.id) return;
 
-            const count = safeParseInt(card.getAttribute('data-count'));
-            const prev = state.previousGainCounts.get(card.id) || { count, timestamp: now, gain: 0 };
+            const baseCount = safeParseInt(card.getAttribute('data-count'));
+            const delta = state.randomDeltas.get(card.id) || 0;
+            const totalCount = baseCount + delta;
 
+            const prev = state.previousGainCounts.get(card.id) || { count: totalCount, timestamp: now, gain: 0 };
             const hrs = Math.max(0.001, (now - prev.timestamp) / (3600 * 1000));
-            const diff = count - prev.count;
+            const diff = totalCount - prev.count;
             const gain = diff / hrs;
 
-            state.previousGainCounts.set(card.id, { count, timestamp: now, gain });
+            state.previousGainCounts.set(card.id, { count: totalCount, timestamp: now, gain });
 
             const rank = card.querySelector('.num_text')?.textContent?.trim() || '?';
             const name = card.querySelector('.card_name, .name, h3, h2')?.textContent?.trim().toUpperCase() || 'UNKNOWN';
 
-            channels.push({ id: card.id, count, gain, rank, name });
+            channels.push({ id: card.id, count: baseCount, gain, rank, name });
         });
 
         state.allChannels = channels;
 
-        const battle = detectBattle(channels);
+        const gainers = [...channels].sort((a, b) => b.gain - a.gain);
+        const top10 = gainers.slice(0, CONFIG.TOP_GAINERS_LIMIT);
+        state.currentTop10 = top10;
 
-        if (battle) {
-            const needReRender = !state.battleMode || state.battlePair?.higher?.id !== battle.higher.id;
+        if (state.transitionTimeout) clearTimeout(state.transitionTimeout);
 
-            state.battleMode = true;
-            state.battlePair = battle;
+        state.currentGroup = 'A';
+        renderGroup(top10, 0, 5);
 
-            if (needReRender) {
-                if (state.transitionTimeout) clearTimeout(state.transitionTimeout);
-                renderBattle(battle);
-            }
-        }
-        else if (state.battleMode) {
-            state.battleMode = false;
-            state.battlePair = null;
-            if (state.timerInterval) {
-                clearInterval(state.timerInterval);
-                state.timerInterval = null;
-            }
-
-            const gainers = [...channels].sort((a, b) => b.gain - a.gain);
-            state.currentTop10 = gainers.slice(0, CONFIG.TOP_GAINERS_LIMIT);
-            state.currentGroup = 'A';
-            renderGroup(state.currentTop10, 0, 5);
-        }
-        else {
-            const gainers = [...channels].sort((a, b) => b.gain - a.gain);
-            const top10 = gainers.slice(0, CONFIG.TOP_GAINERS_LIMIT);
-            state.currentTop10 = top10;
-
-            if (state.transitionTimeout) clearTimeout(state.transitionTimeout);
-
-            state.currentGroup = 'A';
-            renderGroup(top10, 0, 5);
+        state.transitionTimeout = setTimeout(() => {
+            state.currentGroup = 'B';
+            renderGroup(top10, 5, 10);
 
             state.transitionTimeout = setTimeout(() => {
-                if (state.battleMode) return;
-                state.currentGroup = 'B';
-                renderGroup(top10, 5, 10);
-
-                state.transitionTimeout = setTimeout(() => {
-                    if (state.battleMode) return;
-                    state.currentGroup = 'A';
-                    renderGroup(top10, 0, 5);
-                }, CONFIG.DISPLAY_GROUP_B_MS);
-            }, CONFIG.DISPLAY_GROUP_A_MS);
-        }
+                state.currentGroup = 'A';
+                renderGroup(top10, 0, 5);
+            }, CONFIG.DISPLAY_GROUP_B_MS);
+        }, CONFIG.DISPLAY_GROUP_A_MS);
     }
 
-    function updateOdometersOnly() {
+    function updateOdometersRandom() {
         document.querySelectorAll('.card').forEach(card => {
             if (!card.id) return;
 
-            const count = safeParseInt(card.getAttribute('data-count'));
+            const nextDelta = (state.randomDeltas.get(card.id) || 0) + getRandomStep();
+            state.randomDeltas.set(card.id, nextDelta);
+
+            const baseCount = safeParseInt(card.getAttribute('data-count'));
+            const displayCount = baseCount + nextDelta;
+
             const odom = document.querySelector(`.top5-count-display[data-channel-id='${card.id}']`);
-            const cardEl = odom?.closest('.top10-card, .battle-card');
+            const cardEl = odom?.closest('.top10-card');
 
             if (odom && cardEl) {
-                formatAndAnimateCount(odom, count, card.id, cardEl);
+                formatAndAnimateCount(odom, displayCount, card.id, cardEl);
             }
         });
-
-        if (state.battleMode && state.battlePair) {
-            const h = document.getElementById(state.battlePair.higher.id);
-            const l = document.getElementById(state.battlePair.lower.id);
-
-            if (h && l) {
-                const hCount = safeParseInt(h.getAttribute('data-count'));
-                const lCount = safeParseInt(l.getAttribute('data-count'));
-                const gap = Math.max(0, hCount - lCount);
-
-                const gapOdom = document.querySelector('.top5-count-display[data-channel-id="battle-gap"]');
-                if (gapOdom) {
-                    formatAndAnimateCount(gapOdom, gap, 'battle-gap', gapOdom.closest('.battle-card'));
-                }
-            }
-        }
     }
 
     // ==================================================================
     // INIT & CLEANUP
     // ==================================================================
     function init() {
+        state.intervals.forEach(clearInterval);
+        state.intervals = [];
+        if (state.transitionTimeout) clearTimeout(state.transitionTimeout);
+
         document.querySelectorAll('.card').forEach(card => {
             if (card.id) {
                 const count = safeParseInt(card.getAttribute('data-count'));
@@ -783,31 +484,20 @@
                     timestamp: Date.now(),
                     gain: 0
                 });
+                state.randomDeltas.set(card.id, 0);
             }
         });
 
+        createTop10Container();
         fullRefresh();
 
-        state.intervals.push(setInterval(updateOdometersOnly, CONFIG.UPDATE_INTERVAL_FAST_MS));
+        state.intervals.push(setInterval(updateOdometersRandom, CONFIG.UPDATE_INTERVAL_FAST_MS));
         state.intervals.push(setInterval(fullRefresh, CONFIG.UPDATE_INTERVAL_SLOW_MS));
     }
 
-    function cleanup() {
-        state.intervals.forEach(clearInterval);
-        state.intervals = [];
-
-        if (state.transitionTimeout) clearTimeout(state.transitionTimeout);
-        if (state.timerInterval) clearInterval(state.timerInterval);
-
-        document.getElementById('top10-container')?.remove();
-    }
-
-    // Start
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => setTimeout(init, 1000));
+        document.addEventListener('DOMContentLoaded', init);
     } else {
-        setTimeout(init, 1000);
+        init();
     }
-
-    window.addEventListener('unload', cleanup);
 })();
